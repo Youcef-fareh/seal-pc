@@ -143,7 +143,7 @@ internal fun isValidAudioLanguage(code: String): Boolean =
 internal const val TRANSLATED_LANG_CAP = 5
 
 /** Subtitle pass plan produced by [planSubtitlePasses]. */
-internal data class SubtitlePassPlan(
+data class SubtitlePassPlan(
     /** Language codes that are "safe" – fetched together with media in Pass 1. */
     val safeLangs: List<String>,
     /** Language codes that are "translated" – fetched in a separate serialised Pass 2. */
