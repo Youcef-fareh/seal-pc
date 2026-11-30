@@ -431,4 +431,88 @@ class YtDlpClientTest {
             directory.deleteRecursively()
         }
     }
+
+    @Test
+    fun classifiesYtDlpFailuresFromSanitizedLogs() {
+        val log429AndErrno9 = listOf(
+            "[yt-dlp output] T: [info] ID: Downloading subtitles: ar",
+            "[yt-dlp output] T: ERROR: Unable to download video subtitles for 'ar': HTTP Error 429: Too Many Requests",
+            "[yt-dlp output] T: During handling of the above exception, another exception occurred:",
+            "[yt-dlp output] T: OSError: [Errno 9] Bad file descriptor",
+            "[yt-dlp output] T:   File \"yt_dlp\\YoutubeDL.py\", line 1056, in save_cookies",
+        )
+        val res429 = classifyYtDlpFailure(log429AndErrno9)
+        assertEquals(YtDlpFailureKind.RATE_LIMITED, res429.kind)
+        assertEquals(true, "429" in res429.headline)
+
+        val logBot = listOf("ERROR: Sign in to confirm you’re not a bot")
+        assertEquals(YtDlpFailureKind.BOT_CHECK, classifyYtDlpFailure(logBot).kind)
+
+        val logJs = listOf("[yt-dlp output] T: WARNING: [youtube] ID: n challenge solving failed: Some formats may be missing.")
+        assertEquals(YtDlpFailureKind.JS_CHALLENGE, classifyYtDlpFailure(logJs).kind)
+
+        val logCookieOnly = listOf(
+            "ERROR: OSError: [Errno 9] Bad file descriptor",
+            "File \"yt_dlp\\YoutubeDL.py\", line 1056, in save_cookies",
+        )
+        assertEquals(YtDlpFailureKind.COOKIE_FILE_IO, classifyYtDlpFailure(logCookieOnly).kind)
+
+        assertEquals(YtDlpFailureKind.UNKNOWN, classifyYtDlpFailure(emptyList()).kind)
+    }
+
+    @Test
+    fun plansSafeVsTranslatedSubtitlePassesAndCapsAll() {
+        val plan = planSubtitlePasses(
+            requestedLanguages = "en,ar",
+            subtitleKeys = setOf("en"),
+            autoCaptionKeys = setOf("en-orig", "en", "ar", "fr", "de"),
+            videoLanguage = "en",
+            source = "both",
+        )
+        assertEquals(listOf("en"), plan.safeLangs)
+        assertEquals(listOf("ar"), plan.translatedLangs)
+        assertEquals(false, plan.translatedCapped)
+
+        val allPlan = planSubtitlePasses(
+            requestedLanguages = "all",
+            subtitleKeys = setOf("en"),
+            autoCaptionKeys = setOf("en-orig", "ar", "fr", "de", "es", "it", "pt", "ja"),
+            videoLanguage = "en",
+            source = "both",
+        )
+        assertEquals(TRANSLATED_LANG_CAP, allPlan.translatedLangs.size)
+        assertEquals(true, allPlan.translatedCapped)
+    }
+
+    @Test
+    fun extractsAudioTracksAndBuildsLanguageSelector() {
+        val formats = listOf(
+            VideoFormat(format_id = "140-19", vcodec = "none", acodec = "mp4a.40.2", language = "en", format_note = "English original"),
+            VideoFormat(format_id = "140-20", vcodec = "none", acodec = "mp4a.40.2", language = "es", format_note = "Spanish (auto-dubbed)"),
+            VideoFormat(format_id = "251", vcodec = "none", acodec = "opus", language = null),
+            VideoFormat(format_id = "398", vcodec = "avc1", acodec = "none", language = "en"),
+        )
+        val tracks = audioTracks(formats)
+        assertEquals(2, tracks.size)
+        assertEquals("en", tracks[0].language)
+        assertEquals(true, tracks[0].isOriginal)
+        assertEquals("es", tracks[1].language)
+        assertEquals(true, tracks[1].isAutoDub)
+
+        val defaultSel = videoFormatSelectorWithAudio(1080, null)
+        assertEquals(true, "[height<=1080]" in defaultSel && "language^=" !in defaultSel)
+
+        val esSel = videoFormatSelectorWithAudio(1080, "es")
+        assertEquals(true, "bestaudio[language^=es]" in esSel)
+
+        assertFailsWith<IllegalArgumentException> {
+            videoFormatSelectorWithAudio(1080, "es;rm")
+        }
+    }
+
+    @Test
+    fun detectsStaleYtDlpVersion() {
+        assertEquals(true, isYtDlpVersionStale("2020.01.01", maxAgeDays = 30))
+        assertEquals(false, isYtDlpVersionStale("not-a-date", maxAgeDays = 30))
+    }
 }

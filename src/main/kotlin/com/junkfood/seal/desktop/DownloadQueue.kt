@@ -13,6 +13,24 @@ internal enum class QueueStatus {
     CANCELLED,
 }
 
+/** Subtitle side-pass state for a queue item. Persisted in history. */
+@Serializable
+internal sealed class SubtitleState {
+    @Serializable
+    object NotRequested : SubtitleState()
+
+    @Serializable
+    object Ok : SubtitleState()
+
+    /** Translated subs failed with 429 or other error; can be retried. */
+    @Serializable
+    data class PendingRetry(val reason: String, val attempts: Int = 0) : SubtitleState()
+
+    /** Translated subs permanently failed (non-retriable error). */
+    @Serializable
+    data class Failed(val reason: String) : SubtitleState()
+}
+
 internal data class DownloadQueueItem(
     val id: String,
     val url: String,
@@ -42,7 +60,12 @@ internal data class DownloadQueueItem(
     val subtitleFormat: String = "srt",
     val subtitlesOnly: Boolean = false,
     val autoTranslatedSubtitles: Boolean = true,
+    val audioLanguage: String? = null,
+    val expectedAudioFormatIds: Set<String> = emptySet(),
+    val subtitlePassPlan: SubtitlePassPlan? = null,
     val status: QueueStatus = QueueStatus.WAITING,
+    val subtitleState: SubtitleState = SubtitleState.NotRequested,
+    val warnings: List<String> = emptyList(),
     val progress: Float = 0f,
     val message: String = "",
 )

@@ -33,6 +33,7 @@ internal data class AppSettingsBackup(
     val subtitleFormat: String = "srt",
     val subtitlesOnly: Boolean = false,
     val autoTranslatedSubtitles: Boolean = true,
+    val audioLanguage: String = "",
 ) {
     fun validate() {
         require(language in setOf("en", "ar")) { "Settings backup has an unsupported language." }
@@ -66,6 +67,9 @@ internal data class AppSettingsBackup(
         }
         require(subtitleFormat in setOf("srt", "vtt")) {
             "Settings backup has an unsupported subtitle format."
+        }
+        require(audioLanguage.isBlank() || isValidAudioLanguage(audioLanguage)) {
+            "Settings backup has an invalid audio language code."
         }
     }
 

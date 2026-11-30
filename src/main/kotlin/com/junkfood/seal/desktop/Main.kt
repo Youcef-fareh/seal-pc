@@ -68,6 +68,7 @@ import java.awt.Window as AwtWindow
 import java.io.File
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -266,6 +267,16 @@ private val english = mapOf(
     "openingInstaller" to "Opening the Windows installer…",
     "updateFailed" to "Could not download or open the update installer.",
     "legal" to "Only download content you have permission to save. You are responsible for complying with applicable laws and YouTube’s terms.",
+    "audioLanguage" to "Audio language",
+    "originalAudio" to "Original (default)",
+    "retrySubtitles" to "Retry subtitles",
+    "ytDlpStale" to "yt-dlp is older than 30 days. Update the app or yt-dlp for best compatibility.",
+    "subtitlesPendingRetry" to "Subtitles pending retry",
+    "subtitlesWarning" to "Completed with warnings",
+    "exportDiagnostics" to "Export diagnostics log",
+    "clearDiagnostics" to "Clear diagnostics log",
+    "diagnosticsExported" to "Diagnostics log exported.",
+    "diagnosticsCleared" to "Diagnostics log cleared.",
 )
 
 private val arabic = mapOf(
@@ -414,6 +425,16 @@ private val arabic = mapOf(
     "openingInstaller" to "جارٍ فتح مثبّت ويندوز…",
     "updateFailed" to "تعذر تنزيل التحديث أو فتح مثبّته.",
     "legal" to "نزّل فقط المحتوى المسموح لك بحفظه. أنت مسؤول عن الالتزام بالقوانين وشروط يوتيوب.",
+    "audioLanguage" to "لغة الصوت",
+    "originalAudio" to "الأصلي (افتراضي)",
+    "retrySubtitles" to "إعادة محاولة الترجمة",
+    "ytDlpStale" to "إصدار yt-dlp أقدم من 30 يومًا. حدّث التطبيق أو yt-dlp للحصول على أفضل توافق.",
+    "subtitlesPendingRetry" to "الترجمة بانتظار إعادة المحاولة",
+    "subtitlesWarning" to "اكتمل مع تحذيرات",
+    "exportDiagnostics" to "تصدير سجل التشخيص",
+    "clearDiagnostics" to "مسح سجل التشخيص",
+    "diagnosticsExported" to "تم تصدير سجل التشخيص.",
+    "diagnosticsCleared" to "تم مسح سجل التشخيص.",
 )
 
 fun main() = application {
@@ -470,6 +491,10 @@ private fun SealDesktopApp(onExit: () -> Unit) {
     var autoTranslatedSubtitles by remember {
         mutableStateOf(preferences.getBoolean("autoTranslatedSubtitles", true))
     }
+    var audioLanguage by remember {
+        mutableStateOf(preferences.get("audioLanguage", "").takeIf { it.isBlank() || isValidAudioLanguage(it) } ?: "")
+    }
+    var ytDlpStaleVersion by remember { mutableStateOf<String?>(null) }
     var browserBridgeEnabled by remember { mutableStateOf(false) }
     var browserBridgeToken by remember {
         mutableStateOf(preferences.get("browserBridgeToken", "").ifBlank { createBrowserBridgeToken() })
@@ -592,6 +617,16 @@ private fun SealDesktopApp(onExit: () -> Unit) {
             error = true
         }
         checkForUpdates(manual = false)
+        // WP5: check yt-dlp freshness (non-blocking)
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { YtDlpClient(executable.trim()).version() }
+            }.getOrNull()?.let { ver ->
+                if (isYtDlpVersionStale(ver)) {
+                    ytDlpStaleVersion = ver
+                }
+            }
+        }
     }
 
     LaunchedEffect(clipboardMonitoring) {
@@ -723,6 +758,33 @@ private fun SealDesktopApp(onExit: () -> Unit) {
         }
     }
 
+    fun exportDiagnosticsLog() {
+        val destination = chooseLogExportFile() ?: return
+        try {
+            DiagnosticLog.exportTo(destination)
+            diagnosticsError = ""
+            status = "${tr("diagnosticsExported")} ${destination.absolutePath}"
+            error = false
+        } catch (exception: Exception) {
+            diagnosticsError = "Could not export diagnostics log: ${exception.message.orEmpty()}"
+            status = diagnosticsError
+            error = true
+        }
+    }
+
+    fun clearDiagnosticsLog() {
+        try {
+            DiagnosticLog.clear()
+            diagnosticsError = ""
+            status = tr("diagnosticsCleared")
+            error = false
+        } catch (exception: Exception) {
+            diagnosticsError = "Could not clear diagnostics log: ${exception.message.orEmpty()}"
+            status = diagnosticsError
+            error = true
+        }
+    }
+
     fun setBrowserBridge(enabled: Boolean) {
         if (enabled == browserBridgeEnabled) return
         if (!enabled) {
@@ -786,6 +848,7 @@ private fun SealDesktopApp(onExit: () -> Unit) {
             subtitleFormat = subtitleFormat,
             subtitlesOnly = subtitlesOnly,
             autoTranslatedSubtitles = autoTranslatedSubtitles,
+            audioLanguage = audioLanguage,
         )
 
     fun exportSettings() {
@@ -830,6 +893,7 @@ private fun SealDesktopApp(onExit: () -> Unit) {
             embedSubtitles = backup.embedSubtitles
             subtitleFormat = backup.subtitleFormat
             autoTranslatedSubtitles = backup.autoTranslatedSubtitles
+            audioLanguage = backup.audioLanguage
             preferences.put("language", language)
             preferences.put("theme", theme)
             preferences.put("executable", executable)
@@ -855,6 +919,7 @@ private fun SealDesktopApp(onExit: () -> Unit) {
             preferences.putBoolean("embedSubtitles", embedSubtitles)
             preferences.put("subtitleFormat", subtitleFormat)
             preferences.putBoolean("autoTranslatedSubtitles", autoTranslatedSubtitles)
+            preferences.put("audioLanguage", audioLanguage)
             status = "Settings imported."
             error = false
         } catch (exception: Exception) {
@@ -932,12 +997,21 @@ private fun SealDesktopApp(onExit: () -> Unit) {
                     controls[item.id] = control
                     var terminalStatus: QueueStatus? = null
                     var terminalMessage = ""
+                    var itemSubtitleState: SubtitleState =
+                        if (item.subtitleSource == "off") SubtitleState.NotRequested else SubtitleState.Ok
+                    val itemWarnings = Collections.synchronizedList(mutableListOf<String>())
+                    if (item.subtitlePassPlan?.translatedCapped == true) {
+                        itemWarnings += "Translated subtitles capped to $TRANSLATED_LANG_CAP languages."
+                    }
+                    if (item.audioLanguage != null && item.expectedAudioFormatIds.isEmpty()) {
+                        itemWarnings += "Requested dub not available for this video; original audio was used."
+                    }
                     val logFailureReported = AtomicBoolean(false)
                     setQueueItem(item.id) {
                         it.copy(status = QueueStatus.DOWNLOADING, progress = 0f, message = "")
                     }
                     try {
-                        withContext(Dispatchers.IO) {
+                        val subtitleResult = withContext(Dispatchers.IO) {
                             YtDlpClient(executable.trim()).download(
                                 url = item.url,
                                 outputDirectory = item.outputDirectory,
@@ -963,35 +1037,68 @@ private fun SealDesktopApp(onExit: () -> Unit) {
                                 subtitleFormat = item.subtitleFormat,
                                 subtitlesOnly = item.subtitlesOnly,
                                 autoTranslatedSubtitles = item.autoTranslatedSubtitles,
-                            ) { line ->
-                                try {
-                                    DiagnosticLog.append("yt-dlp output", "${item.title}: $line")
-                                } catch (exception: Exception) {
-                                    if (logFailureReported.compareAndSet(false, true)) {
-                                        scope.launch(Dispatchers.Main) {
-                                            diagnosticsError = "Could not write diagnostics log: ${exception.message.orEmpty()}"
-                                            status = diagnosticsError
-                                            error = true
+                                audioLanguage = item.audioLanguage,
+                                subtitlePassPlan = item.subtitlePassPlan,
+                                onProgress = { line ->
+                                    try {
+                                        DiagnosticLog.append("yt-dlp output", "${item.title}: $line")
+                                    } catch (exception: Exception) {
+                                        if (logFailureReported.compareAndSet(false, true)) {
+                                            scope.launch(Dispatchers.Main) {
+                                                diagnosticsError = "Could not write diagnostics log: ${exception.message.orEmpty()}"
+                                                status = diagnosticsError
+                                                error = true
+                                            }
                                         }
                                     }
-                                }
-                                val percent =
-                                    Regex("""(\d+(?:\.\d+)?)%""").find(line)
-                                        ?.groupValues?.getOrNull(1)?.toFloatOrNull()
-                                scope.launch(Dispatchers.Main) {
-                                    setQueueItem(item.id) { current ->
-                                        if (current.status == QueueStatus.DOWNLOADING) {
-                                            current.copy(
-                                                progress = percent?.div(100f) ?: current.progress,
-                                                message = line.take(180),
-                                            )
-                                        } else current
+                                    // WP6: detect actual audio format id used for dub fallback notice
+                                    if (item.audioLanguage != null && item.expectedAudioFormatIds.isNotEmpty()) {
+                                        val formatMatch = Regex("""Downloading 1 format\(s\):\s*(\S+)""").find(line)
+                                        if (formatMatch != null) {
+                                            val usedFormats = formatMatch.groupValues[1]
+                                            val usedAudioId = if ('+' in usedFormats) usedFormats.substringAfterLast('+') else usedFormats
+                                            if (usedAudioId !in item.expectedAudioFormatIds) {
+                                                val fallbackMsg = "Requested dub not available for this video; original audio was used."
+                                                if (fallbackMsg !in itemWarnings) itemWarnings += fallbackMsg
+                                            }
+                                        }
                                     }
-                                }
-                            }
+                                    val percent =
+                                        Regex("""(\d+(?:\.\d+)?)%""").find(line)
+                                            ?.groupValues?.getOrNull(1)?.toFloatOrNull()
+                                    scope.launch(Dispatchers.Main) {
+                                        setQueueItem(item.id) { current ->
+                                            if (current.status == QueueStatus.DOWNLOADING) {
+                                                current.copy(
+                                                    progress = percent?.div(100f) ?: current.progress,
+                                                    message = line.take(180),
+                                                )
+                                            } else current
+                                        }
+                                    }
+                                },
+                                onSubtitleWarning = { warning ->
+                                    if (warning !in itemWarnings) itemWarnings += warning
+                                },
+                            )
                         }
+                        if (subtitleResult is SubtitleResult.Warning) {
+                            itemSubtitleState =
+                                if ("429" in subtitleResult.message || "rate-limited" in subtitleResult.message.lowercase()) {
+                                    SubtitleState.PendingRetry(subtitleResult.message, attempts = 3)
+                                } else {
+                                    SubtitleState.Failed(subtitleResult.message)
+                                }
+                        }
+                        val warningsSnapshot = synchronized(itemWarnings) { itemWarnings.toList() }
                         setQueueItem(item.id) {
-                            it.copy(status = QueueStatus.COMPLETE, progress = 1f, message = "")
+                            it.copy(
+                                status = QueueStatus.COMPLETE,
+                                progress = 1f,
+                                subtitleState = itemSubtitleState,
+                                warnings = warningsSnapshot,
+                                message = if (warningsSnapshot.isNotEmpty()) tr("subtitlesWarning") else "",
+                            )
                         }
                         terminalStatus = QueueStatus.COMPLETE
                     } catch (_: DownloadPausedException) {
@@ -1015,7 +1122,13 @@ private fun SealDesktopApp(onExit: () -> Unit) {
                         controls.remove(item.id)
                     }
                     terminalStatus?.let { result ->
-                        val entry = item.toHistoryEntry(result, terminalMessage)
+                        val warningsSnapshot = synchronized(itemWarnings) { itemWarnings.toList() }
+                        val entry = item.toHistoryEntry(
+                            terminalStatus = result,
+                            terminalMessage = terminalMessage,
+                            subtitleState = itemSubtitleState,
+                            warnings = warningsSnapshot,
+                        )
                         history.add(0, entry)
                         while (history.size > 500) history.removeAt(history.lastIndex)
                         try {
@@ -1078,6 +1191,72 @@ private fun SealDesktopApp(onExit: () -> Unit) {
                 }
             } finally {
                 queueWorkerActive = false
+            }
+        }
+    }
+
+    fun retrySubtitlesForItem(
+        id: String,
+        url: String,
+        outputDirectory: File,
+        outputTemplate: String,
+        subtitleLanguages: String,
+        subtitleFormat: String,
+        cookiesFile: String?,
+        proxy: String?,
+        isHistory: Boolean,
+    ) {
+        val langs = subtitleLanguages.split(',').map(String::trim).filter(String::isNotEmpty)
+        if (langs.isEmpty()) return
+        status = if (language == "ar") "جارٍ إعادة محاولة تنزيل الترجمة…" else "Retrying subtitle download…"
+        error = false
+        scope.launch {
+            val control = DownloadControl()
+            val warning = withContext(Dispatchers.IO) {
+                YtDlpClient(executable.trim()).runTranslatedSubtitlePass(
+                    url = url,
+                    outputDirectory = outputDirectory,
+                    outputTemplate = outputTemplate,
+                    translatedLangs = langs,
+                    subtitleFormat = subtitleFormat,
+                    cookiesFile = cookiesFile,
+                    proxy = proxy,
+                    control = control,
+                    onProgress = { line ->
+                        runCatching { DiagnosticLog.append("yt-dlp subtitle retry", line) }
+                    },
+                    maxAttempts = 1,
+                )
+            }
+            if (warning == null) {
+                if (isHistory) {
+                    val idx = history.indexOfFirst { it.id == id }
+                    if (idx >= 0) {
+                        history[idx] = history[idx].copy(subtitleState = SubtitleState.Ok, warnings = emptyList())
+                        if (historyLoaded) withContext(Dispatchers.IO) { historyStore.save(history.toList()) }
+                    }
+                } else {
+                    setQueueItem(id) { it.copy(subtitleState = SubtitleState.Ok, warnings = emptyList(), message = "") }
+                }
+                status = if (language == "ar") "تم تنزيل الترجمة بنجاح." else "Subtitles downloaded."
+                error = false
+            } else {
+                val newState = if ("429" in warning || "rate-limited" in warning.lowercase()) {
+                    SubtitleState.PendingRetry(warning, attempts = 1)
+                } else {
+                    SubtitleState.Failed(warning)
+                }
+                if (isHistory) {
+                    val idx = history.indexOfFirst { it.id == id }
+                    if (idx >= 0) {
+                        history[idx] = history[idx].copy(subtitleState = newState, warnings = listOf(warning))
+                        if (historyLoaded) withContext(Dispatchers.IO) { historyStore.save(history.toList()) }
+                    }
+                } else {
+                    setQueueItem(id) { it.copy(subtitleState = newState, warnings = listOf(warning)) }
+                }
+                status = warning
+                error = true
             }
         }
     }
@@ -1166,6 +1345,24 @@ private fun SealDesktopApp(onExit: () -> Unit) {
         val selectedVideoFormat =
             if (audioOnly || subtitlesOnly || video == null) null
             else video.formats.firstOrNull { videoFormatSelector(it) == selectedFormatSelector }
+        val effectiveSubtitleSourceForPlan =
+            if (subtitlesOnly && subtitleSource == "off") "both" else subtitleSource
+        val plan = if (video != null && effectiveSubtitleSourceForPlan != "off") {
+            planSubtitlePasses(
+                requestedLanguages = subtitleLanguages,
+                subtitleKeys = video.subtitles.keys,
+                autoCaptionKeys = video.automatic_captions.keys,
+                videoLanguage = video.language,
+                source = effectiveSubtitleSourceForPlan,
+            )
+        } else null
+        val requestedAudioLang = audioLanguage.trim().takeIf { it.isNotBlank() }
+        val expectedAudioIds = if (video != null && requestedAudioLang != null) {
+            audioTracks(video.formats)
+                .filter { it.language.startsWith(requestedAudioLang, ignoreCase = true) }
+                .flatMap { it.formatIds }
+                .toSet()
+        } else emptySet()
         queue.add(
             DownloadQueueItem(
                 id = UUID.randomUUID().toString(),
@@ -1206,12 +1403,15 @@ private fun SealDesktopApp(onExit: () -> Unit) {
                 cookiesFile = cookiesFile.trim().ifBlank { null },
                 sponsorBlockCategories = sponsorBlockCategories,
                 customArguments = customArguments,
-                subtitleSource = if (subtitlesOnly && subtitleSource == "off") "both" else subtitleSource,
+                subtitleSource = effectiveSubtitleSourceForPlan,
                 subtitleLanguages = subtitleLanguages.trim().split(',').joinToString(",") { it.trim() },
                 embedSubtitles = embedSubtitles,
                 subtitleFormat = subtitleFormat,
                 subtitlesOnly = subtitlesOnly,
                 autoTranslatedSubtitles = autoTranslatedSubtitles,
+                audioLanguage = requestedAudioLang,
+                expectedAudioFormatIds = expectedAudioIds,
+                subtitlePassPlan = plan,
             ),
         )
         status =
@@ -1359,6 +1559,28 @@ private fun SealDesktopApp(onExit: () -> Unit) {
                                     if (error) MaterialTheme.colorScheme.error
                                     else MaterialTheme.colorScheme.onSurface,
                             )
+                        }
+                    }
+
+                    ytDlpStaleVersion?.let { staleVer ->
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            ),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "${tr("ytDlpStale")} ($staleVer)",
+                                    modifier = Modifier.weight(1f),
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                                TextButton(onClick = { ytDlpStaleVersion = null }) {
+                                    Text(tr("remindLater"))
+                                }
+                            }
                         }
                     }
 
@@ -1731,6 +1953,25 @@ private fun SealDesktopApp(onExit: () -> Unit) {
                                         )
                                     }
                                 }
+                                // WP6: Audio language / dub selector (shown when multiple audio tracks exist)
+                                val availableAudioTracks = remember(video) { audioTracks(video.formats) }
+                                if (!subtitlesOnly && availableAudioTracks.size > 1) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(tr("audioLanguage"), modifier = Modifier.width(100.dp))
+                                        val trackOptions = listOf("" to tr("originalAudio")) +
+                                            availableAudioTracks.map { it.language to it.label }
+                                        ChoiceMenu(
+                                            selected = trackOptions.firstOrNull { it.first == audioLanguage }?.second
+                                                ?: tr("originalAudio"),
+                                            options = trackOptions.map { it.second },
+                                            enabled = true,
+                                            onSelected = { selected ->
+                                                audioLanguage = trackOptions.firstOrNull { it.second == selected }?.first.orEmpty()
+                                                preferences.put("audioLanguage", audioLanguage)
+                                            },
+                                        )
+                                    }
+                                }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(tr("saveTo"), modifier = Modifier.width(100.dp))
                                     Text(
@@ -1820,6 +2061,19 @@ private fun SealDesktopApp(onExit: () -> Unit) {
                                         controls.remove(item.id)?.cancel()
                                         queue.removeAll { it.id == item.id }
                                     },
+                                    onRetrySubtitles = {
+                                        retrySubtitlesForItem(
+                                            id = item.id,
+                                            url = item.url,
+                                            outputDirectory = item.outputDirectory,
+                                            outputTemplate = item.outputTemplate,
+                                            subtitleLanguages = item.subtitleLanguages,
+                                            subtitleFormat = item.subtitleFormat,
+                                            cookiesFile = item.cookiesFile,
+                                            proxy = item.proxy,
+                                            isHistory = false,
+                                        )
+                                    },
                                 )
                             }
                         }
@@ -1868,6 +2122,19 @@ private fun SealDesktopApp(onExit: () -> Unit) {
                                         status =
                                             tr("retryAdded")
                                         error = false
+                                    },
+                                    onRetrySubtitles = {
+                                        retrySubtitlesForItem(
+                                            id = entry.id,
+                                            url = entry.url,
+                                            outputDirectory = File(entry.outputDirectory),
+                                            outputTemplate = entry.outputTemplate,
+                                            subtitleLanguages = entry.subtitleLanguages,
+                                            subtitleFormat = entry.subtitleFormat,
+                                            cookiesFile = entry.cookiesFile,
+                                            proxy = entry.proxy,
+                                            isHistory = true,
+                                        )
                                     },
                                 )
                             }
@@ -2325,6 +2592,11 @@ private fun SealDesktopApp(onExit: () -> Unit) {
                                     Text(tr("cleanup"))
                                 }
                             }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = ::openDiagnosticsLog) { Text(tr("openDiagnostics")) }
+                                TextButton(onClick = ::exportDiagnosticsLog) { Text(tr("exportDiagnostics")) }
+                                TextButton(onClick = ::clearDiagnosticsLog) { Text(tr("clearDiagnostics")) }
+                            }
                         }
                     }
 
@@ -2499,13 +2771,16 @@ private fun QueueItemRow(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onRemove: () -> Unit,
+    onRetrySubtitles: () -> Unit = {},
 ) {
     val statusText =
         when (item.status) {
             QueueStatus.WAITING -> strings.getValue("waiting")
             QueueStatus.DOWNLOADING -> strings.getValue("downloading")
             QueueStatus.PAUSED -> strings.getValue("paused")
-            QueueStatus.COMPLETE -> strings.getValue("complete")
+            QueueStatus.COMPLETE ->
+                if (item.warnings.isNotEmpty()) strings.getValue("subtitlesWarning")
+                else strings.getValue("complete")
             QueueStatus.FAILED -> strings.getValue("failed")
             QueueStatus.CANCELLED -> strings.getValue("cancelled")
         }
@@ -2545,6 +2820,9 @@ private fun QueueItemRow(
             if (item.status == QueueStatus.FAILED && item.message.isNotBlank()) {
                 Text(item.message, color = MaterialTheme.colorScheme.error)
             }
+            item.warnings.forEach { warning ->
+                Text(warning, color = MaterialTheme.colorScheme.tertiary)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (item.status == QueueStatus.WAITING) {
                     TextButton(onClick = onMoveUp, enabled = canMoveUp) {
@@ -2563,6 +2841,13 @@ private fun QueueItemRow(
                     }
                     else -> Unit
                 }
+                if (item.status == QueueStatus.COMPLETE &&
+                    (item.subtitleState is SubtitleState.PendingRetry || item.subtitleState is SubtitleState.Failed)
+                ) {
+                    TextButton(onClick = onRetrySubtitles) {
+                        Text(strings.getValue("retrySubtitles"))
+                    }
+                }
                 TextButton(onClick = onRemove) { Text(strings.getValue("remove")) }
             }
         }
@@ -2574,13 +2859,16 @@ private fun HistoryItemRow(
     entry: DownloadHistoryEntry,
     strings: Map<String, String>,
     onRetry: () -> Unit,
+    onRetrySubtitles: () -> Unit = {},
 ) {
     val statusText =
         when (entry.status) {
             QueueStatus.WAITING -> strings.getValue("waiting")
             QueueStatus.DOWNLOADING -> strings.getValue("downloading")
             QueueStatus.PAUSED -> strings.getValue("paused")
-            QueueStatus.COMPLETE -> strings.getValue("complete")
+            QueueStatus.COMPLETE ->
+                if (entry.warnings.isNotEmpty()) strings.getValue("subtitlesWarning")
+                else strings.getValue("complete")
             QueueStatus.FAILED -> strings.getValue("failed")
             QueueStatus.CANCELLED -> strings.getValue("cancelled")
         }
@@ -2600,8 +2888,18 @@ private fun HistoryItemRow(
             if (entry.status == QueueStatus.FAILED && entry.message.isNotBlank()) {
                 Text(entry.message, color = MaterialTheme.colorScheme.error)
             }
-            if (entry.status == QueueStatus.FAILED) {
-                TextButton(onClick = onRetry) { Text(strings.getValue("retry")) }
+            entry.warnings.forEach { warning ->
+                Text(warning, color = MaterialTheme.colorScheme.tertiary)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (entry.status == QueueStatus.FAILED) {
+                    TextButton(onClick = onRetry) { Text(strings.getValue("retry")) }
+                }
+                if (entry.status == QueueStatus.COMPLETE &&
+                    (entry.subtitleState is SubtitleState.PendingRetry || entry.subtitleState is SubtitleState.Failed)
+                ) {
+                    TextButton(onClick = onRetrySubtitles) { Text(strings.getValue("retrySubtitles")) }
+                }
             }
         }
     }
@@ -2674,6 +2972,21 @@ private fun chooseSettingsFile(save: Boolean): File? {
     val selected = chooser.selectedFile
     return if (save && !selected.name.endsWith(".json", ignoreCase = true)) File(selected.parentFile, "${selected.name}.json")
     else selected
+}
+
+private fun chooseLogExportFile(): File? {
+    val chooser =
+        JFileChooser(System.getProperty("user.home")).apply {
+            dialogTitle = "Export Seal Desktop diagnostics log"
+            fileSelectionMode = JFileChooser.FILES_ONLY
+            fileFilter = FileNameExtensionFilter("Log files (*.log, *.txt)", "log", "txt")
+            selectedFile = File("seal-desktop.log")
+        }
+    if (chooser.showSaveDialog(null) != JFileChooser.APPROVE_OPTION) return null
+    val selected = chooser.selectedFile
+    return if (!selected.name.endsWith(".log", ignoreCase = true) && !selected.name.endsWith(".txt", ignoreCase = true)) {
+        File(selected.parentFile, "${selected.name}.log")
+    } else selected
 }
 
 private fun readClipboardText(): String =

@@ -140,6 +140,41 @@ class DownloadHistoryTest {
         }
     }
 
+    @Test
+    fun loadsLegacyHistoryJsonWithoutNewSubtitleOrAudioFields() {
+        val directory = Files.createTempDirectory("seal-history-legacy").toFile()
+        try {
+            val file = File(directory, "history.json")
+            file.writeText(
+                """
+                [
+                  {
+                    "id": "legacy-1",
+                    "url": "https://youtu.be/abc123",
+                    "title": "Legacy Video",
+                    "outputDirectory": "C:\\Downloads",
+                    "maxHeight": 1080,
+                    "audioFormat": null,
+                    "audioQuality": "0",
+                    "qualityLabel": "1080p",
+                    "estimatedSizeBytes": null,
+                    "status": "COMPLETE",
+                    "message": "",
+                    "completedAtMillis": 1000
+                  }
+                ]
+                """.trimIndent(),
+            )
+            val entries = DownloadHistoryStore(file).load()
+            assertEquals(1, entries.size)
+            assertEquals(SubtitleState.NotRequested, entries.first().subtitleState)
+            assertEquals(emptyList(), entries.first().warnings)
+            assertEquals(null, entries.first().audioLanguage)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
     private fun historyEntry(id: String, status: QueueStatus, time: Long) =
         DownloadHistoryEntry(
             id = id,

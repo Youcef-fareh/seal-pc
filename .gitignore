@@ -5,6 +5,8 @@ out/
 *.iml
 *.log
 /seal pc error.txt
+/SEAL_SUBTITLE_DUB_TASK.md
+/AI_CONTEXT.md
 .DS_Store
 Thumbs.db
 desktop.ini

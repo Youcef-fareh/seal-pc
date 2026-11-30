@@ -40,6 +40,10 @@ internal data class DownloadHistoryEntry(
     val subtitleFormat: String = "srt",
     val subtitlesOnly: Boolean = false,
     val autoTranslatedSubtitles: Boolean = true,
+    val audioLanguage: String? = null,
+    // WP3: subtitle side-pass state; optional for backward compat (old entries default to NotRequested)
+    val subtitleState: SubtitleState = SubtitleState.NotRequested,
+    val warnings: List<String> = emptyList(),
     val status: QueueStatus,
     val message: String,
     val completedAtMillis: Long,
@@ -74,7 +78,10 @@ internal data class DownloadHistoryEntry(
             subtitleFormat = subtitleFormat,
             subtitlesOnly = subtitlesOnly,
             autoTranslatedSubtitles = autoTranslatedSubtitles,
+            audioLanguage = audioLanguage,
             status = status,
+            subtitleState = subtitleState,
+            warnings = warnings,
             progress = if (status == QueueStatus.COMPLETE) 1f else 0f,
             message = message,
         )
@@ -83,6 +90,8 @@ internal data class DownloadHistoryEntry(
 internal fun DownloadQueueItem.toHistoryEntry(
     terminalStatus: QueueStatus,
     terminalMessage: String,
+    subtitleState: SubtitleState = SubtitleState.NotRequested,
+    warnings: List<String> = emptyList(),
     completedAtMillis: Long = System.currentTimeMillis(),
 ): DownloadHistoryEntry {
     require(terminalStatus in setOf(QueueStatus.COMPLETE, QueueStatus.FAILED, QueueStatus.CANCELLED))
@@ -115,6 +124,9 @@ internal fun DownloadQueueItem.toHistoryEntry(
         subtitleFormat = subtitleFormat,
         subtitlesOnly = subtitlesOnly,
         autoTranslatedSubtitles = autoTranslatedSubtitles,
+        audioLanguage = audioLanguage,
+        subtitleState = subtitleState,
+        warnings = warnings,
         status = terminalStatus,
         message = terminalMessage,
         completedAtMillis = completedAtMillis,
@@ -204,6 +216,32 @@ internal object DiagnosticLog {
             java.nio.file.StandardOpenOption.CREATE,
             java.nio.file.StandardOpenOption.APPEND,
         )
+    }
+
+    @Synchronized
+    fun exportTo(destination: File) {
+        val parent = destination.absoluteFile.parentFile
+        if (parent != null) {
+            check(parent.mkdirs() || parent.isDirectory) { "Could not create the export folder." }
+        }
+        val rotatedFile = File(file.absoluteFile.parentFile, "seal-desktop.log.1")
+        val content = buildString {
+            if (rotatedFile.isFile) {
+                append(rotatedFile.readText(Charsets.UTF_8))
+            }
+            if (file.isFile) {
+                append(file.readText(Charsets.UTF_8))
+            }
+        }
+        require(content.isNotEmpty()) { "The diagnostics log is currently empty." }
+        Files.writeString(destination.toPath(), content, Charsets.UTF_8)
+    }
+
+    @Synchronized
+    fun clear() {
+        val rotatedFile = File(file.absoluteFile.parentFile, "seal-desktop.log.1")
+        Files.deleteIfExists(file.toPath())
+        Files.deleteIfExists(rotatedFile.toPath())
     }
 }
 
