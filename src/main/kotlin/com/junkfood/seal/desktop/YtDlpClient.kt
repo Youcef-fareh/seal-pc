@@ -33,11 +33,12 @@ internal fun classifyYtDlpFailure(outputLines: List<String>): YtDlpFailure {
     if (outputLines.isEmpty()) return YtDlpFailure(YtDlpFailureKind.UNKNOWN, "")
 
     val normalized = outputLines.map { it.lowercase() }
+    val allText = normalized.joinToString("\n")
 
     // Collect all ERROR: lines
     val errorLines = outputLines.filter { it.lowercase().contains("error:") }
     val cookieErrLines = errorLines.filter {
-        "bad file descriptor" in it.lowercase() && "save_cookies" in it.lowercase()
+        "bad file descriptor" in it.lowercase() && "save_cookies" in allText
     }
     val realErrorLines = errorLines.filter { it !in cookieErrLines }
 
@@ -45,7 +46,6 @@ internal fun classifyYtDlpFailure(outputLines: List<String>): YtDlpFailure {
     val headline = (realErrorLines.firstOrNull() ?: errorLines.firstOrNull() ?: "").trim()
 
     // Classify based on content of all output
-    val allText = normalized.joinToString("\n")
     return when {
         "http error 429" in allText || "too many requests" in allText ->
             YtDlpFailure(YtDlpFailureKind.RATE_LIMITED, headline)
