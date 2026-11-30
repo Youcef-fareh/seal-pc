@@ -16,10 +16,10 @@ group = "com.junkfood.seal.desktop"
 val desktopVersion = providers.gradleProperty("appVersion").orElse("1.0.0").get().removePrefix("v")
 version = desktopVersion
 val ffmpegResourcesDir = layout.buildDirectory.dir("ffmpeg-resources")
-val ffmpegArchive = layout.buildDirectory.file("ffmpeg/ffmpeg-N-127900-ge2798d5cad-win64-lgpl-shared.zip")
+val ffmpegArchive = layout.buildDirectory.file("ffmpeg/ffmpeg-N-129410-g7deb6639f9-win64-lgpl-shared.zip")
 val ffmpegUrl =
-    "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-21-13-06/ffmpeg-N-127900-ge2798d5cad-win64-lgpl-shared.zip"
-val ffmpegSha256 = "40a1d8bcd6f61f2843840b84aa5afb2cdc35f0c093f3097b04e2e9f2fb2f0ca4"
+    "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-N-129410-g7deb6639f9-win64-lgpl-shared.zip"
+val ffmpegSha256 = "dac96d65fe5fd1da67489bf0502ac1cd5507d39898603e54ee51ee5fcbd9be9c"
 val ytDlpUrl = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.08.19/yt-dlp.exe"
 val ytDlpSha256 = "66674953fe251b89f4d08c5f0e35e0728679bd67ab3d7d05c0562af101dd3e7a"
 val denoArchive = layout.buildDirectory.file("deno/deno-x86_64-pc-windows-msvc.zip")
